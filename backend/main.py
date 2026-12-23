@@ -182,13 +182,28 @@ async def fauth(request: Request) -> Optional[str]:
 # -------------------------------------------------
 class ChatMessage(BaseModel):
     role: str
-    content: str = Field(min_length=1, max_length=10_000)
+    content: Union[str, List[Dict[str, Any]]]
 
     @validator("role")
     def role_must_be_user_or_assistant(cls, v):
         if v not in ("user", "assistant", "system"):
             raise ValueError("role must be one of: user, assistant, system")
         return v
+
+    @validator("content")
+    def validate_content(cls, v):
+        if isinstance(v, str):
+            if not v.strip():
+                raise ValueError("content must not be empty")
+            if len(v) > 20_000:
+                return v[:20_000]
+            return v
+        if isinstance(v, list):
+            if not v:
+                raise ValueError("content must not be empty")
+            # allow multimodal parts (text/image_url) as-is
+            return v
+        raise ValueError("content must be a string or a list of content parts")
 
 
 class ChatRequest(BaseModel):
@@ -234,6 +249,22 @@ def _sanitize_sse_payload(payload: str) -> str:
     if isinstance(obj, dict):
         obj.pop("model", None)
         obj.pop("provider", None)
+        # Strip reasoning/thinking fields so clients don't display them
+        for choice in (obj.get("choices") or []):
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta")
+            if isinstance(delta, dict):
+                delta.pop("reasoning_content", None)
+                delta.pop("reasoning", None)
+                delta.pop("thought", None)
+                delta.pop("thinking", None)
+            message = choice.get("message")
+            if isinstance(message, dict):
+                message.pop("reasoning_content", None)
+                message.pop("reasoning", None)
+                message.pop("thought", None)
+                message.pop("thinking", None)
         if "error" in obj:
             err = obj["error"]
             if isinstance(err, dict):
