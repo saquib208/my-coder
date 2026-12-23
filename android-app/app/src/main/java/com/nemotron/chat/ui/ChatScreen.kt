@@ -526,7 +526,6 @@ private fun SuggestionCard(
 }
 
 @Composable
-@Composable
 private fun MessageBubble(
     msg: ChatMessage,
     onDelete: () -> Unit = {},
