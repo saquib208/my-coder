@@ -1,14 +1,15 @@
 services:
   - type: web
-    name: nemotron-backend
+    name: my-coder
     runtime: python
     plan: free
+    rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: NVIDIA_API_KEY
         sync: false
       - key: NEMOTRON_MODEL
-        value: nvidia/nemotron-3-5-super-120b-vl
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: NEMOTRON_URL
         value: https://integrate.api.nvidia.com/v1/chat/completions
