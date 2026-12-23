@@ -1,0 +1,16 @@
+# Secrets - never commit
+backend/.env
+
+# Python
+backend/venv/
+backend/__pycache__/
+*.pyc
+
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/**/build/
+android-app/.idea/
+*.iml
+*.apk
+*.aab
