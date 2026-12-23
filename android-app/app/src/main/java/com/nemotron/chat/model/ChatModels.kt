@@ -40,6 +40,6 @@ data class ApiRequest(
     val model: String,
     val temperature: Float = 0.7f,
     val top_p: Float = 0.9f,
-    val max_tokens: Int = 4096,
+    val max_tokens: Int = 8192,
     val stream: Boolean = true
 )
