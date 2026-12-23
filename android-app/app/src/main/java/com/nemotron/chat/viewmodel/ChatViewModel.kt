@@ -45,6 +45,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val error = _error.asStateFlow()
 
     private var streamJob: Job? = null
+    private var imageGenJob: Job? = null
 
     init {
         val saved = store.load().sortedByDescending { it.updatedAt }

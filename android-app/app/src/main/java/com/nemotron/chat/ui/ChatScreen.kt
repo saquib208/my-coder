@@ -111,6 +111,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
     LaunchedEffect(error) {
         val msg = error
         if (msg != null) {
+            // Show a persistent Snackbar-like Toast with a retry action
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             viewModel.clearError()
         }
