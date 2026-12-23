@@ -5,12 +5,19 @@ import java.util.UUID
 
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
-    val conversationId: String,
     val role: String, // "user" | "assistant"
     val content: String,
     val reasoning: String = "", // streamed reasoning_content from the model, if any
     val imageUrl: String? = null, // local content:// URI for display
     val createdAt: Long = System.currentTimeMillis()
+)
+
+data class Conversation(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "New chat",
+    val messages: List<ChatMessage> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 /** Message sent to the backend. content is String, or List<ContentPart> for vision. */

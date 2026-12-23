@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 object ImageUtils {
     /**
@@ -40,6 +41,21 @@ object ImageUtils {
 
             val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             "data:image/jpeg;base64,$b64"
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Decodes base64 image bytes from the backend and saves them to app storage. Returns a file:// URI. */
+    fun saveBase64Image(context: Context, base64: String, mime: String): String? {
+        return try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val ext = if (mime.contains("png", ignoreCase = true)) "png" else "jpg"
+            val dir = File(context.filesDir, "generated").apply { mkdirs() }
+            val file = File(dir, "img_${System.currentTimeMillis()}.$ext")
+            file.writeBytes(bytes)
+            Uri.fromFile(file).toString()
         } catch (e: Exception) {
             null
         }

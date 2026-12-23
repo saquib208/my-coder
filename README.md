@@ -105,20 +105,34 @@ Share/install it for free via **GitHub Releases** (or direct APK sideload). Goog
 
 ## 4. Current features
 
-- Real-time token streaming
+- Real-time token streaming (including the model's reasoning, shown in italic while it thinks)
 - Nemotron 3.5 VL vision: pick an image from gallery, it is resized + base64-sent as `image_url`
+- **Image generation**: tap the brush icon (or type `/image <prompt>`) and the backend creates an image and shows it in the chat
+- **Code blocks**: fenced code in answers renders in a monospace block with a Copy button
 - Dark/light theme (follows system)
 - Claude-like bubbles + typing indicator
 - Adaptive layout: sidebar on tablets/wide screens, compact chat on phones
 - Auto-scroll while streaming
 
+### Image generation providers
+
+`POST /v1/images/generations` with `{"prompt": "..."}` returns base64 image data.
+The backend tries providers in order (`IMAGE_PROVIDER_ORDER`, default `nvidia,pollinations`):
+
+1. **nvidia** - FLUX via NVIDIA NIM. *As of Dec 2026 NVIDIA's hosted FLUX endpoints
+   return `CONTENT_FILTERED` + a blank image for every prompt (known NVIDIA-side bug),
+   so the backend detects that and falls through automatically.*
+2. **pollinations** - free, no API key needed. Keyless limits: 768px, ~1 image / 45s per IP.
+   Set `POLLINATIONS_API_KEY` (free at https://enter.pollinations.ai) to remove the limits
+   and use `POLLINATIONS_MODEL=flux`.
+
 ## 5. Next features (in order)
 
 1. Room DB conversation history + sidebar list
-2. Markdown + code syntax highlighting
+2. Syntax highlighting for code blocks
 3. System prompt / settings screen (temperature, max tokens, model)
 4. Auth (Firebase Auth) so only your app can call the backend
-5. Copy / regenerate / stop generation buttons
+5. Stop generation / regenerate buttons
 
 ## Security notes
 

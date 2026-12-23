@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,8 +26,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
@@ -54,7 +60,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,10 +77,12 @@ import kotlinx.coroutines.launch
 fun ChatScreen(viewModel: ChatViewModel) {
     val messages by viewModel.messages.collectAsState()
     val isSending by viewModel.isSending.collectAsState()
+    val isGeneratingImage by viewModel.isGeneratingImage.collectAsState()
     val error by viewModel.error.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var selectedImage by remember { mutableStateOf<Uri?>(null) }
+    var imageMode by remember { mutableStateOf(false) }
     val conversationId = remember { "conv_" + System.currentTimeMillis() }
 
     val context = LocalContext.current
@@ -93,7 +104,13 @@ fun ChatScreen(viewModel: ChatViewModel) {
     }
 
     // reverseLayout: item 0 is at the bottom, so scrolling to 0 follows new tokens.
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.reasoning?.length, isSending) {
+    LaunchedEffect(
+        messages.size,
+        messages.lastOrNull()?.content?.length,
+        messages.lastOrNull()?.reasoning?.length,
+        messages.lastOrNull()?.imageUrl?.length,
+        isSending
+    ) {
         if (messages.isNotEmpty() || isSending) {
             listState.scrollToItem(0)
         }
@@ -131,7 +148,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 ) {
                     if (isSending) {
                         item(key = "typing") {
-                            TypingIndicator()
+                            TypingIndicator(isGeneratingImage = isGeneratingImage)
                         }
                     }
 
@@ -153,14 +170,22 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     text = inputText,
                     onTextChange = { inputText = it },
                     selectedImage = selectedImage,
+                    imageMode = imageMode,
+                    onToggleImageMode = { imageMode = !imageMode },
                     onPickImage = { imagePicker.launch("image/*") },
                     onRemoveImage = { selectedImage = null },
                     onSend = {
                         val textToSend = inputText
                         val imageToSend = selectedImage?.toString()
+                        val makeImage = imageMode && imageToSend == null
                         inputText = ""
                         selectedImage = null
-                        viewModel.sendMessage(textToSend, imageToSend, conversationId)
+                        imageMode = false
+                        if (makeImage) {
+                            viewModel.generateImage(textToSend, conversationId)
+                        } else {
+                            viewModel.sendMessage(textToSend, imageToSend, conversationId)
+                        }
                     },
                     enabled = !isSending && (inputText.isNotBlank() || selectedImage != null)
                 )
@@ -256,12 +281,12 @@ private fun EmptyState() {
             modifier = Modifier.size(40.dp)
         )
         Text(
-            text = "Ask my-coder anything",
+            text = "Code, chat, and create images",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = "Text, code, or attach an image.\nFirst reply may take ~30s if the free server is waking up.",
+            text = "Ask coding questions, paste code, attach screenshots, or tap the brush to create an image.\nFirst reply may take ~30s if the free server is waking up.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -279,7 +304,7 @@ private fun MessageBubble(msg: ChatMessage) {
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 320.dp)
+                .widthIn(max = if (isUser) 300.dp else 560.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(
                     if (isUser) MaterialTheme.colorScheme.primary
@@ -290,11 +315,14 @@ private fun MessageBubble(msg: ChatMessage) {
             if (msg.imageUrl != null) {
                 AsyncImage(
                     model = msg.imageUrl,
-                    contentDescription = "Attached image",
+                    contentDescription = if (isUser) "Attached image" else "Generated image",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
+                        .heightIn(
+                            min = if (isUser) 0.dp else 180.dp,
+                            max = if (isUser) 220.dp else 360.dp
+                        )
                         .clip(RoundedCornerShape(12.dp))
                 )
                 if (msg.content.isNotBlank()) {
@@ -316,19 +344,131 @@ private fun MessageBubble(msg: ChatMessage) {
             }
 
             if (msg.content.isNotBlank()) {
-                Text(
-                    text = msg.content,
-                    color = if (isUser) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                if (isUser) {
+                    Text(
+                        text = msg.content,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    AssistantContent(text = msg.content)
+                }
+            }
+        }
+    }
+}
+
+private sealed interface ContentSegment {
+    data class Text(val text: String) : ContentSegment
+    data class Code(val language: String, val code: String) : ContentSegment
+}
+
+/** Splits markdown-ish text into plain text and fenced ``` code blocks. Handles unclosed fences while streaming. */
+private fun splitCodeBlocks(text: String): List<ContentSegment> {
+    val segments = mutableListOf<ContentSegment>()
+    var index = 0
+    while (index < text.length) {
+        val fenceStart = text.indexOf("```", index)
+        if (fenceStart < 0) {
+            val rest = text.substring(index)
+            if (rest.isNotBlank()) segments += ContentSegment.Text(rest.trim())
+            break
+        }
+        if (fenceStart > index) {
+            val before = text.substring(index, fenceStart)
+            if (before.isNotBlank()) segments += ContentSegment.Text(before.trim())
+        }
+        val firstNl = text.indexOf('\n', fenceStart + 3)
+        if (firstNl < 0) {
+            val rest = text.substring(fenceStart)
+            if (rest.isNotBlank()) segments += ContentSegment.Text(rest.trim())
+            break
+        }
+        val language = text.substring(fenceStart + 3, firstNl).trim()
+        val fenceEnd = text.indexOf("```", firstNl + 1)
+        if (fenceEnd < 0) {
+            segments += ContentSegment.Code(language, text.substring(firstNl + 1).trimEnd())
+            break
+        }
+        segments += ContentSegment.Code(language, text.substring(firstNl + 1, fenceEnd).trimEnd())
+        index = fenceEnd + 3
+    }
+    if (segments.isEmpty()) segments += ContentSegment.Text(text)
+    return segments
+}
+
+@Composable
+private fun AssistantContent(text: String) {
+    val segments = remember(text) { splitCodeBlocks(text) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                segments.forEach { segment ->
+                    when (segment) {
+                        is ContentSegment.Text -> Text(
+                            text = segment.text,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        is ContentSegment.Code -> CodeBlock(
+                            language = segment.language,
+                            code = segment.code
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TypingIndicator() {
+private fun CodeBlock(language: String, code: String) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = language.ifBlank { "code" }.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Copy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(code))
+                            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = code,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                softWrap = false,
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            )
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicator(isGeneratingImage: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
@@ -337,7 +477,7 @@ private fun TypingIndicator() {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "my-coder is thinking…",
+            text = if (isGeneratingImage) "Creating your image… (~5–20s)" else "my-coder is thinking…",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -349,6 +489,8 @@ private fun InputBar(
     text: String,
     onTextChange: (String) -> Unit,
     selectedImage: Uri?,
+    imageMode: Boolean,
+    onToggleImageMode: () -> Unit,
     onPickImage: () -> Unit,
     onRemoveImage: () -> Unit,
     onSend: () -> Unit,
@@ -360,6 +502,15 @@ private fun InputBar(
                 .fillMaxWidth()
                 .padding(10.dp)
         ) {
+            if (imageMode) {
+                Text(
+                    text = "Image mode: describe the image you want, then tap ✨",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                )
+            }
+
             if (selectedImage != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -380,6 +531,15 @@ private fun InputBar(
             }
 
             Row(verticalAlignment = Alignment.Bottom) {
+                IconButton(onClick = onToggleImageMode) {
+                    Icon(
+                        imageVector = Icons.Default.Brush,
+                        contentDescription = if (imageMode) "Image mode on" else "Create an image",
+                        tint = if (imageMode) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 IconButton(onClick = onPickImage) {
                     Icon(Icons.Default.Image, contentDescription = "Attach image")
                 }
@@ -388,7 +548,12 @@ private fun InputBar(
                     value = text,
                     onValueChange = onTextChange,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message my-coder…") },
+                    placeholder = {
+                        Text(
+                            if (imageMode) "Describe the image to create…"
+                            else "Message my-coder…"
+                        )
+                    },
                     maxLines = 5,
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -396,7 +561,11 @@ private fun InputBar(
                 Spacer(Modifier.width(6.dp))
 
                 FilledIconButton(onClick = onSend, enabled = enabled) {
-                    Icon(Icons.Default.Send, contentDescription = "Send")
+                    Icon(
+                        imageVector = if (imageMode && selectedImage == null) Icons.Default.AutoAwesome
+                        else Icons.Default.Send,
+                        contentDescription = if (imageMode) "Generate image" else "Send"
+                    )
                 }
             }
         }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = ChatRepository()
@@ -26,20 +27,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _isSending = MutableStateFlow(false)
     val isSending = _isSending.asStateFlow()
 
+    private val _isGeneratingImage = MutableStateFlow(false)
+    val isGeneratingImage = _isGeneratingImage.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
     fun sendMessage(text: String, imageUri: String?, conversationId: String) {
-        if (text.isBlank() && imageUri == null) return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() && imageUri == null) return
         if (_isSending.value) return
+
+        // "/image <prompt>" or "/img <prompt>" generates an image instead of chatting.
+        if (imageUri == null) {
+            val cmd = Regex("^/(?:image|img)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+            if (cmd != null) {
+                generateImage(cmd.groupValues[1], conversationId)
+                return
+            }
+        }
 
         _error.value = null
         _isSending.value = true
 
         val userMsg = ChatMessage(
-            conversationId = conversationId,
             role = "user",
-            content = text.trim(),
+            content = trimmed,
             imageUrl = imageUri
         )
         _messages.update { it + userMsg }
@@ -85,7 +98,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     assistantReasoning += delta.reasoning
                     if (assistantId == null) {
                         val newMsg = ChatMessage(
-                            conversationId = conversationId,
                             role = "assistant",
                             content = ""
                         )
@@ -106,6 +118,47 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 _error.value = e.message ?: "Something went wrong"
             } finally {
+                _isSending.value = false
+            }
+        }
+    }
+
+    /** Generates an image from a text prompt using the backend and appends it to the chat. */
+    fun generateImage(prompt: String, conversationId: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty() || _isSending.value) return
+
+        _error.value = null
+        _isSending.value = true
+        _isGeneratingImage.value = true
+
+        _messages.update {
+            it + ChatMessage(
+                role = "user",
+                content = clean
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val generated = repository.generateImage(
+                    auth = "Bearer ${Keys.BACKEND_API_KEY}",
+                    prompt = clean
+                )
+                val imagePath = ImageUtils.saveBase64Image(app, generated.base64, generated.mime)
+                    ?: throw IOException("Could not save the generated image")
+                _messages.update {
+                    it + ChatMessage(
+                        role = "assistant",
+                        content = "Created this image for: $clean",
+                        imageUrl = imagePath
+                    )
+                }
+            } catch (e: Exception) {
+                _error.value = e.message ?: "Image generation failed"
+            } finally {
+                _isGeneratingImage.value = false
                 _isSending.value = false
             }
         }

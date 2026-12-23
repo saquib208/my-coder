@@ -13,5 +13,5 @@ object Keys {
     const val BACKEND_API_KEY = "starter-key"
 
     /** Sent to the backend; backend can override it with NEMOTRON_MODEL env var. */
-    const val MODEL = "nvidia/nemotron-3-5-super-120b-vl"
+    const val MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 }
