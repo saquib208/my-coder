@@ -7,7 +7,7 @@ object Keys {
      * on the same Windows PC (10.0.2.2 = host machine from Android emulator).
      * Must be HTTPS for real devices / emulators unless you allow cleartext.
      */
-    const val BACKEND_URL = "https://your-backend.onrender.com"
+    const val BACKEND_URL = "https://my-coder-rs9n.onrender.com"
 
     /** Optional auth token checked by your backend. Leave as-is for the starter. */
     const val BACKEND_API_KEY = "starter-key"
