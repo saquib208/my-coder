@@ -627,7 +627,7 @@ private fun AssistantContent(text: String) {
                 segments.forEach { segment ->
                     when (segment) {
                         is ContentSegment.Text -> Text(
-                            text = segment.text,
+                            text = cleanMarkdown(segment.text),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyMedium
                         )

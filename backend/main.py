@@ -315,46 +315,67 @@ async def chat_completions(request: Request, req: ChatRequest):
     }
 
     async def event_generator():
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream(
-                "POST", NEMOTRON_URL, headers=headers, json=payload
-            ) as response:
-                if response.status_code != 200:
-                    yield (
-                        'data: {"choices":[{"delta":{"content":"\\n\\n⚠️ The service is temporarily unavailable. Please try again."}}]}\n\n'
-                    )
-                    yield "data: [DONE]\n\n"
-                    return
-
-                buffer = ""
-                async for chunk in response.aiter_text():
-                    if not chunk:
-                        continue
-                    buffer += chunk
-                    while "\n" in buffer:
-                        line, buffer = buffer.split("\n", 1)
-                        line = line.rstrip("\r")
-                        if not line:
-                            yield "\n"
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            last_err_body = ""
+            last_status = 0
+            for attempt in range(2):
+                async with client.stream(
+                    "POST", NEMOTRON_URL, headers=headers, json=payload
+                ) as response:
+                    if response.status_code != 200:
+                        last_err_body = (await response.aread()).decode("utf-8", errors="ignore")
+                        last_status = response.status_code
+                        if last_status >= 500 and attempt == 0:
+                            await asyncio.sleep(1.0)
                             continue
+                        msg = "The service is temporarily unavailable. Please try again."
+                        low = last_err_body.lower()
+                        if "content safety screening is temporarily unavailable" in low:
+                            msg = "Image analysis is temporarily unavailable right now. Please try again in a moment."
+                        elif last_status == 400:
+                            msg = "The request could not be processed. Please try a different image or prompt."
+                        elif last_status == 401 or last_status == 403:
+                            msg = "The service is not authorized right now. Please try again later."
+                        yield (
+                            'data: {"choices":[{"delta":{"content":"\\n\\n⚠️ ' + msg + '"}}]}\n\n'
+                        )
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    buffer = ""
+                    async for chunk in response.aiter_text():
+                        if not chunk:
+                            continue
+                        buffer += chunk
+                        while "\n" in buffer:
+                            line, buffer = buffer.split("\n", 1)
+                            line = line.rstrip("\r")
+                            if not line:
+                                yield "\n"
+                                continue
+                            if line.startswith("data:"):
+                                data = line[len("data:"):].strip()
+                                if not data or data == "[DONE]":
+                                    yield line + "\n"
+                                else:
+                                    yield "data: " + _sanitize_sse_payload(data) + "\n"
+                            else:
+                                yield line + "\n"
+                    if buffer:
+                        line = buffer.rstrip("\r")
                         if line.startswith("data:"):
                             data = line[len("data:"):].strip()
-                            if not data or data == "[DONE]":
-                                yield line + "\n"
-                            else:
+                            if data and data != "[DONE]":
                                 yield "data: " + _sanitize_sse_payload(data) + "\n"
-                        else:
+                            else:
+                                yield line + "\n"
+                        elif line:
                             yield line + "\n"
-                if buffer:
-                    line = buffer.rstrip("\r")
-                    if line.startswith("data:"):
-                        data = line[len("data:"):].strip()
-                        if data and data != "[DONE]":
-                            yield "data: " + _sanitize_sse_payload(data) + "\n"
-                        else:
-                            yield line + "\n"
-                    elif line:
-                        yield line + "\n"
+                    return
+
+            # should not reach here
+            yield 'data: {"choices":[{"delta":{"content":"\\n\\n⚠️ The service is temporarily unavailable. Please try again."}}]}\n\n'
+            yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -373,31 +394,36 @@ async def chat_completions(request: Request, req: ChatRequest):
 async def images_generations(request: Request, req: ImageRequest):
     uid = fauth(request)  # may be anonymous
 
-    # Rate limit: stricter for image gen (5 per minute per user/IP)
+    # Rate limit: stricter for image gen
     rate_key = _rate_key(request, uid)
-    for _ in range(5):  # allow up to 5 attempts within the minute window
+    allowed = False
+    for _ in range(5):
         if _check_rate_limit(rate_key):
+            allowed = True
             break
-    else:
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Image rate limit exceeded. Try again in a minute.",
         )
 
     errors: List[str] = []
-    timeout = httpx.Timeout(connect=15.0, read=180.0, write=30.0, pool=15.0)
+    prompt = (req.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Prompt is required")
+
+    timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        for provider in os.getenv("IMAGE_PROVIDER_ORDER", "nvidia,pollinations").split(","):
-            provider = provider.strip().lower()
+        providers = [p.strip().lower() for p in os.getenv("IMAGE_PROVIDER_ORDER", "nvidia,pollinations").split(",") if p.strip()]
+        for provider in providers:
             try:
                 if provider == "nvidia":
-                    # _generate_with_nvidia is defined below; inline a light check
                     if not NVIDIA_API_KEY:
                         errors.append("nvidia: NVIDIA_API_KEY not configured")
                         continue
-                    payload = {"prompt": req.prompt, "steps": max(1, min(req.steps, 4))}
+                    payload = {"prompt": prompt, "width": max(256, min(int(req.width), 1024)), "height": max(256, min(int(req.height), 1024))}
                     r = await client.post(
-                        os.getenv("NVIDIA_IMAGE_URL", "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"),
+                        os.getenv("NVIDIA_IMAGE_URL", "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev"),
                         headers={
                             "Authorization": f"Bearer {NVIDIA_API_KEY}",
                             "Accept": "application/json",
@@ -409,147 +435,103 @@ async def images_generations(request: Request, req: ImageRequest):
                         errors.append(f"nvidia: HTTP {r.status_code}")
                         continue
                     data = r.json()
+                    # Support both artifacts format and b64_json/data formats
+                    image_b64 = None
+                    mime = "image/jpeg"
                     artifacts = data.get("artifacts") or []
-                    if not artifacts:
-                        errors.append("nvidia: no artifacts")
+                    if artifacts:
+                        art = artifacts[0] or {}
+                        finish = art.get("finishReason", "")
+                        image_b64 = art.get("base64")
+                        if finish and finish != "SUCCESS":
+                            errors.append(f"nvidia: finishReason={finish}")
+                            continue
+                    if not image_b64:
+                        # try openai-like shape
+                        items = data.get("data") or []
+                        if items and isinstance(items[0], dict):
+                            image_b64 = items[0].get("b64_json")
+                    if not image_b64:
+                        errors.append("nvidia: no image data")
                         continue
-                    art = artifacts[0]
-                    finish = art.get("finishReason", "")
-                    raw_b64 = art.get("base64") or ""
-                    import base64 as _b64
                     try:
-                        raw = _b64.b64decode(raw_b64)
+                        raw = base64.b64decode(image_b64)
                     except Exception:
                         errors.append("nvidia: invalid base64")
                         continue
-                    if finish != "SUCCESS" or len(raw) < 10_000:
-                        errors.append(f"nvidia: finishReason={finish}")
+                    if len(raw) < 1000:
+                        errors.append("nvidia: image too small")
                         continue
-                    mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
-                    # Do NOT return provider name to the client
-                    return {"image": raw_b64, "mime": mime, "width": req.width, "height": req.height}
+                    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+                        mime = "image/png"
+                    return {"image": image_b64, "mime": mime, "width": req.width, "height": req.height}
 
                 elif provider == "pollinations":
-                    # ... (pollinations logic inline for brevity — same as before with retry)
-                    seed = req.seed if req.seed is not None else random.randint(1, 2**31 - 1)
-                    w = max(256, min(int(req.width), 768))
-                    h = max(256, min(int(req.height), 768))
-                    base_url = os.getenv("POLLINATIONS_CLASSIC_URL", "https://image.pollinations.ai/prompt")
-                    base_params = {"width": w, "height": h, "seed": seed, "model": "sana"}
-                    # try classic keyless first
-                    for attempt in range(3):
+                    seed = random.randint(1, 2**31 - 1)
+                    w = max(256, min(int(req.width), 1024))
+                    h = max(256, min(int(req.height), 1024))
+                    model = os.getenv("POLLINATIONS_MODEL", "flux")
+                    encoded_prompt = quote(prompt, safe="")
+                    # Prefer gen.pollinations.ai when key is available
+                    api_key = os.getenv("POLLINATIONS_API_KEY", "").strip()
+                    if api_key:
+                        url = f"https://gen.pollinations.ai/image/{encoded_prompt}"
+                        params = {
+                            "width": w,
+                            "height": h,
+                            "seed": seed,
+                            "model": model,
+                            "nologo": "true",
+                            "enhance": "false",
+                        }
+                        headers = {"Accept": "image/*", "Authorization": f"Bearer {api_key}"}
                         try:
-                            r = await client.get(base_url, params=base_params, headers={"Accept": "image/*"})
-                        except httpx.HTTPError:
-                            continue
-                        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
-                            raw = r.content
-                            if len(raw) >= 1_000:
+                            r = await client.get(url, params=params, headers=headers)
+                        except httpx.HTTPError as e:
+                            errors.append("pollinations: request failed")
+                            r = None
+                        if r is not None:
+                            ctype = (r.headers.get("content-type") or "").lower()
+                            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 1000:
+                                raw = r.content
                                 mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
                                 return {"image": base64.b64encode(raw).decode("ascii"), "mime": mime, "width": w, "height": h}
-                        # rate‑limit retry
-                        await asyncio.sleep(15 * (2 ** attempt) + random.randint(0, 5))
-                    # if classic failed, try gen endpoint with optional key
-                    if os.getenv("POLLINATIONS_API_KEY"):
-                        gen_url = os.getenv("POLLINATIONS_GEN_URL", "https://gen.pollinations.ai/image")
-                        gen_headers = {"Accept": "image/*"}
-                        if os.getenv("POLLINATIONS_API_KEY"):
-                            gen_headers["Authorization"] = f"Bearer {os.getenv('POLLINATIONS_API_KEY')}"
-                        gen_params = {
-                            "width": max(256, min(int(req.width), 1024)),
-                            "height": max(256, min(int(req.height), 1024)),
-                            "seed": seed,
-                        }
-                        if os.getenv("POLLINATIONS_MODEL"):
-                            gen_params["model"] = os.getenv("POLLINATIONS_MODEL")
+                            errors.append(f"pollinations: HTTP {r.status_code}")
+
+                    # Fallback: classic endpoint (no key)
+                    url = f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+                    params = {
+                        "width": w,
+                        "height": h,
+                        "seed": seed,
+                        "model": model,
+                        "nologo": "true",
+                        "enhance": "false",
+                    }
+                    headers = {"Accept": "image/*"}
+                    last_status = None
+                    for attempt in range(3):
                         try:
-                            gr = await client.get(gen_url, params=gen_params, headers=gen_headers)
-                            if gr.status_code == 200 and gr.headers.get("content-type", "").startswith("image/"):
-                                raw = gr.content
-                                if len(raw) >= 1_000:
-                                    mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
-                                    return {"image": base64.b64encode(raw).decode("ascii"), "mime": mime, "width": req.width, "height": req.height}
-                        except Exception:
-                            pass
-                    errors.append("pollinations: unreachable after retries")
-                    continue
-                else:
-                    errors.append(f"{provider}: unknown")
-                    continue
+                            r = await client.get(url, params=params, headers=headers)
+                        except httpx.HTTPError:
+                            last_status = "error"
+                            await asyncio.sleep(1.5 * (attempt + 1))
+                            continue
+                        last_status = r.status_code
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 1000:
+                            raw = r.content
+                            mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+                            return {"image": base64.b64encode(raw).decode("ascii"), "mime": mime, "width": w, "height": h}
+                        if r.status_code in (429, 500, 502, 503, 504):
+                            await asyncio.sleep(2 * (attempt + 1))
+                            continue
+                        break
+                    errors.append(f"pollinations: HTTP {last_status}")
+
             except Exception as e:
-                errors.append(f"{provider}: {type(e).__name__}")
+                errors.append(f"{provider}: failed")
                 continue
 
-    raise HTTPException(
-        status_code=502,
-        detail="Image generation is temporarily unavailable. Please try again.",
-    )
-
-
-# -------------------------------------------------
-# ——— Optional: a simple “data deletion” endpoint ———
-# -------------------------------------------------
-# In a production app you'd connect this to a user DB + Firebase Auth.
-# Here we just illustrate the shape.
-# -------------------------------------------------
-@app.post("/v1/admin/clear-user-data")
-async def clear_user_data(uid: str = Depends(fauth)):
-    """Best‑effort clearing of any locally stored data for a given UID."""
-    # TODO: purge user-specific caches, DB rows, etc.
-    # In a real app you'd also:
-    #   • delete rows from Firestore/Room DB
-    #   • remove images from external storage
-    #   • log the deletion event for audit
-    return {"detail": f"Cleared data marker for uid={uid}"}
-
-
-# -------------------------------------------------
-# ——— Optional: a simple quota tracker ———
-# -------------------------------------------------
-# Tracks token usage per UID for the month; stores into Redis if available.
-# -------------------------------------------------
-@app.post("/v1/admin/increment-quota")
-async def increment_quota(uid: str = Depends(fauth), tokens: int = 1):
-    """Increment the token‑usage quota for the authenticated user."""
-    now = datetime.utcnow()
-    key = f"quota:{uid}:{now.year}{now.month:02d}"
-    if redis_client:
-        try:
-            current = int(redis_client.get(key) or 0)
-            redis_client.incrby(key, tokens)
-            redis_client.expireat(key, int((now + timedelta(days=1)).timestamp()))
-            total = int(redis_client.get(key) or tokens)
-            return {"uid": uid, "tokens_this_month": tokens, "total_this_month": total}
-        except Exception:
-            pass
-    # In-memory fallback
-    memo_key = f"quota_memo:{uid}"
-    current = _rate_limits.get(memo_key, {"total": 0})
-    current["total"] = current.get("total", 0) + tokens
-    _rate_limits[memo_key] = current
-    return {"uid": uid, "tokens_this_month": tokens, "total_this_month": current["total"]}
-
-
-# -------------------------------------------------
-# ——— AI content reporting endpoint ———
-# -------------------------------------------------
-# Allows the app (or an admin) to flag a message for review.
-# The backend simply stores a flag; in a full product you'd pipe
-# these to a moderation service or human review queue.
-# -------------------------------------------------
-class ReportPayload(BaseModel):
-    message_id: str
-    reason: str = Field(min_length=1, max_length_=500)
-    reporter_type: str = Field(default="user", pattern=r"^(user|system|auto)$")
-
-@app.post("/v1/admin/report")
-async def report_content(payload: ReportPayload, uid: str = Depends(fauth)):
-    """Flag a message for moderation review."""
-    # In a real app you'd:
-    #   • store the report in a DB table (reports: uid, message_id, reason, created_at)
-    #   • optionally trigger a webhook to a human moderation dashboard
-    #   • auto‑filter if the same message is reported N times
-    return {
-        "detail": f"Report received: msg={payload.message_id}, reason='{payload.reason[:80]}…', type={payload.reporter_type}",
-        "reported_uid": uid,
-    }
+    # Do not leak provider/model details to client
+    raise HTTPException(status_code=502, detail="Image generation failed. Please try again.")
