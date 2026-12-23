@@ -8,6 +8,7 @@ data class ChatMessage(
     val conversationId: String,
     val role: String, // "user" | "assistant"
     val content: String,
+    val reasoning: String = "", // streamed reasoning_content from the model, if any
     val imageUrl: String? = null, // local content:// URI for display
     val createdAt: Long = System.currentTimeMillis()
 )

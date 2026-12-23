@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -92,7 +93,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
     }
 
     // reverseLayout: item 0 is at the bottom, so scrolling to 0 follows new tokens.
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, isSending) {
+    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.reasoning?.length, isSending) {
         if (messages.isNotEmpty() || isSending) {
             listState.scrollToItem(0)
         }
@@ -185,7 +186,7 @@ private fun TopHeader() {
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(
-                    text = "Nemotron Chat",
+                    text = "my-coder",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -210,7 +211,7 @@ private fun Sidebar() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Nemotron Chat",
+            text = "my-coder",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
         )
@@ -255,7 +256,7 @@ private fun EmptyState() {
             modifier = Modifier.size(40.dp)
         )
         Text(
-            text = "Ask Nemotron anything",
+            text = "Ask my-coder anything",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
@@ -301,6 +302,19 @@ private fun MessageBubble(msg: ChatMessage) {
                 }
             }
 
+            if (msg.reasoning.isNotBlank()) {
+                Text(
+                    text = msg.reasoning.trim(),
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic
+                )
+                if (msg.content.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+
             if (msg.content.isNotBlank()) {
                 Text(
                     text = msg.content,
@@ -323,7 +337,7 @@ private fun TypingIndicator() {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "Nemotron is thinking…",
+            text = "my-coder is thinking…",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -374,7 +388,7 @@ private fun InputBar(
                     value = text,
                     onValueChange = onTextChange,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message Nemotron…") },
+                    placeholder = { Text("Message my-coder…") },
                     maxLines = 5,
                     shape = RoundedCornerShape(24.dp)
                 )

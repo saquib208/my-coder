@@ -73,27 +73,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val request = ApiRequest(messages = apiMessages, model = Keys.MODEL)
 
                 var assistantText = ""
+                var assistantReasoning = ""
                 var assistantId: String? = null
 
                 repository.streamChat(
                     auth = "Bearer ${Keys.BACKEND_API_KEY}",
                     request = request
                 ).collect { line ->
-                    val delta = parseSseDelta(line)
-                    if (delta.isNotEmpty()) {
-                        assistantText += delta
-                        if (assistantId == null) {
-                            val newMsg = ChatMessage(
-                                conversationId = conversationId,
-                                role = "assistant",
-                                content = ""
-                            )
-                            assistantId = newMsg.id
-                            _messages.update { it + newMsg }
-                        }
-                        val id = assistantId
-                        _messages.update { list ->
-                            list.map { if (it.id == id) it.copy(content = assistantText) else it }
+                    val delta = parseSseDelta(line) ?: return@collect
+                    assistantText += delta.content
+                    assistantReasoning += delta.reasoning
+                    if (assistantId == null) {
+                        val newMsg = ChatMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            content = ""
+                        )
+                        assistantId = newMsg.id
+                        _messages.update { it + newMsg }
+                    }
+                    val id = assistantId
+                    _messages.update { list ->
+                        list.map {
+                            if (it.id == id) {
+                                it.copy(content = assistantText, reasoning = assistantReasoning)
+                            } else {
+                                it
+                            }
                         }
                     }
                 }
@@ -109,25 +115,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _error.value = null
     }
 
-    /** Parses one SSE line from an OpenAI-compatible stream and returns the text delta. */
-    private fun parseSseDelta(line: String): String {
+    private data class SseDelta(val content: String = "", val reasoning: String = "")
+
+    /** Parses one SSE line from an OpenAI-compatible stream into text + reasoning deltas. */
+    private fun parseSseDelta(line: String): SseDelta? {
         val trimmed = line.trim()
-        if (!trimmed.startsWith("data:")) return ""
+        if (!trimmed.startsWith("data:")) return null
         val payload = trimmed.removePrefix("data:").trim()
-        if (payload.isEmpty() || payload == "[DONE]") return ""
+        if (payload.isEmpty() || payload == "[DONE]") return null
 
         return try {
             val obj = JsonParser.parseString(payload).asJsonObject
-            val choices = obj.getAsJsonArray("choices") ?: return ""
-            if (choices.size() == 0) return ""
-            val delta = choices[0].asJsonObject.getAsJsonObject("delta") ?: return ""
-            if (delta.has("content") && !delta.get("content").isJsonNull) {
-                delta.get("content").asString
-            } else {
-                ""
-            }
+            val choices = obj.getAsJsonArray("choices") ?: return null
+            if (choices.size() == 0) return null
+            val delta = choices[0].asJsonObject.getAsJsonObject("delta") ?: return null
+            val content =
+                if (delta.has("content") && !delta.get("content").isJsonNull) {
+                    delta.get("content").asString
+                } else {
+                    ""
+                }
+            val reasoning =
+                if (delta.has("reasoning_content") && !delta.get("reasoning_content").isJsonNull) {
+                    delta.get("reasoning_content").asString
+                } else {
+                    ""
+                }
+            if (content.isEmpty() && reasoning.isEmpty()) null else SseDelta(content, reasoning)
         } catch (e: Exception) {
-            ""
+            null
         }
     }
 }
