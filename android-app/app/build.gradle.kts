@@ -11,9 +11,8 @@ android {
         applicationId = "com.nemotron.chat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
-        together for signing
+        versionCode = 4
+        versionName = "1.1.2"
     }
 
     buildTypes {
