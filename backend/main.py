@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
