@@ -108,7 +108,10 @@ Share/install it for free via **GitHub Releases** (or direct APK sideload). Goog
 - Real-time token streaming (including the model's reasoning, shown in italic while it thinks)
 - Nemotron 3.5 VL vision: pick an image from gallery, it is resized + base64-sent as `image_url`
 - **Image generation**: tap the brush icon (or type `/image <prompt>`) and the backend creates an image and shows it in the chat
-- **Code blocks**: fenced code in answers renders in a monospace block with a Copy button
+- **Code blocks**: fenced code in answers renders in a monospace block with a Copy button; whole answers can be copied too
+- **ChatGPT-style UI**: user bubbles on the right, assistant answers with avatar on the left, suggestion cards on an empty chat
+- **Chat history**: conversations are saved on the device; open the drawer (phone) or sidebar (tablet) to switch chats or start a new one
+- **Stop button** while a response or image is being generated
 - Dark/light theme (follows system)
 - Claude-like bubbles + typing indicator
 - Adaptive layout: sidebar on tablets/wide screens, compact chat on phones

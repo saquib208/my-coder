@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -34,19 +35,26 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -67,15 +76,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.nemotron.chat.model.ChatMessage
+import com.nemotron.chat.model.Conversation
 import com.nemotron.chat.viewmodel.ChatViewModel
 import kotlinx.coroutines.launch
 
 @Composable
 fun ChatScreen(viewModel: ChatViewModel) {
     val messages by viewModel.messages.collectAsState()
+    val conversations by viewModel.conversations.collectAsState()
+    val activeConversationId by viewModel.activeConversationId.collectAsState()
     val isSending by viewModel.isSending.collectAsState()
     val isGeneratingImage by viewModel.isGeneratingImage.collectAsState()
     val error by viewModel.error.collectAsState()
@@ -83,11 +96,11 @@ fun ChatScreen(viewModel: ChatViewModel) {
     var inputText by remember { mutableStateOf("") }
     var selectedImage by remember { mutableStateOf<Uri?>(null) }
     var imageMode by remember { mutableStateOf(false) }
-    val conversationId = remember { "conv_" + System.currentTimeMillis() }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -119,90 +132,142 @@ fun ChatScreen(viewModel: ChatViewModel) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (wide) {
-                Sidebar()
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                )
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = !wide,
+            drawerContent = {
+                ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
+                    Sidebar(
+                        conversations = conversations,
+                        activeId = activeConversationId,
+                        showBrandHeader = true,
+                        onNewChat = {
+                            viewModel.newConversation()
+                            scope.launch { drawerState.close() }
+                        },
+                        onSelect = { id ->
+                            viewModel.selectConversation(id)
+                            scope.launch { drawerState.close() }
+                        }
+                    )
+                }
             }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                TopHeader()
-
-                LazyColumn(
-                    state = listState,
-                    reverseLayout = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (isSending) {
-                        item(key = "typing") {
-                            TypingIndicator(isGeneratingImage = isGeneratingImage)
-                        }
-                    }
-
-                    if (messages.isEmpty() && !isSending) {
-                        item(key = "empty") {
-                            EmptyState()
-                        }
-                    }
-
-                    items(
-                        items = messages.asReversed(),
-                        key = { it.id }
-                    ) { message ->
-                        MessageBubble(message)
-                    }
+        ) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (wide) {
+                    Sidebar(
+                        conversations = conversations,
+                        activeId = activeConversationId,
+                        showBrandHeader = false,
+                        onNewChat = { viewModel.newConversation() },
+                        onSelect = { id -> viewModel.selectConversation(id) }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
                 }
 
-                InputBar(
-                    text = inputText,
-                    onTextChange = { inputText = it },
-                    selectedImage = selectedImage,
-                    imageMode = imageMode,
-                    onToggleImageMode = { imageMode = !imageMode },
-                    onPickImage = { imagePicker.launch("image/*") },
-                    onRemoveImage = { selectedImage = null },
-                    onSend = {
-                        val textToSend = inputText
-                        val imageToSend = selectedImage?.toString()
-                        val makeImage = imageMode && imageToSend == null
-                        inputText = ""
-                        selectedImage = null
-                        imageMode = false
-                        if (makeImage) {
-                            viewModel.generateImage(textToSend, conversationId)
-                        } else {
-                            viewModel.sendMessage(textToSend, imageToSend, conversationId)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    TopHeader(
+                        showMenu = !wide,
+                        onMenuClick = { scope.launch { drawerState.open() } }
+                    )
+
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isSending) {
+                            item(key = "typing") {
+                                TypingIndicator(isGeneratingImage = isGeneratingImage)
+                            }
                         }
-                    },
-                    enabled = !isSending && (inputText.isNotBlank() || selectedImage != null)
-                )
+
+                        if (messages.isEmpty() && !isSending) {
+                            item(key = "empty") {
+                                EmptyState(
+                                    modifier = Modifier.fillParentMaxHeight(0.9f),
+                                    onSuggestion = { prompt, isImage ->
+                                        if (isImage) {
+                                            viewModel.generateImage(prompt)
+                                        } else {
+                                            viewModel.sendMessage(prompt, null)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        items(
+                            items = messages.asReversed(),
+                            key = { it.id }
+                        ) { message ->
+                            MessageBubble(message)
+                        }
+                    }
+
+                    InputBar(
+                        text = inputText,
+                        onTextChange = { inputText = it },
+                        selectedImage = selectedImage,
+                        imageMode = imageMode,
+                        onToggleImageMode = { imageMode = !imageMode },
+                        isSending = isSending,
+                        onStop = { viewModel.stopGeneration() },
+                        onPickImage = { imagePicker.launch("image/*") },
+                        onRemoveImage = { selectedImage = null },
+                        onSend = {
+                            val textToSend = inputText
+                            val imageToSend = selectedImage?.toString()
+                            val makeImage = imageMode && imageToSend == null
+                            inputText = ""
+                            selectedImage = null
+                            imageMode = false
+                            if (makeImage) {
+                                viewModel.generateImage(textToSend)
+                            } else {
+                                viewModel.sendMessage(textToSend, imageToSend)
+                            }
+                        },
+                        enabled = !isSending && (inputText.isNotBlank() || selectedImage != null)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TopHeader() {
+private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showMenu) {
+                IconButton(onClick = onMenuClick) {
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Chat history"
+                    )
+                }
+            } else {
+                Spacer(Modifier.width(8.dp))
+            }
             Icon(
                 imageVector = Icons.Default.SmartToy,
                 contentDescription = null,
@@ -216,7 +281,7 @@ private fun TopHeader() {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Nemotron 3.5 Super VL · via NVIDIA NIM",
+                    text = "Nemotron 3.5 VL · chat, code & images",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -226,39 +291,81 @@ private fun TopHeader() {
 }
 
 @Composable
-private fun Sidebar() {
+private fun Sidebar(
+    conversations: List<Conversation>,
+    activeId: String,
+    showBrandHeader: Boolean,
+    onNewChat: () -> Unit,
+    onSelect: (String) -> Unit
+) {
     Column(
         modifier = Modifier
             .width(280.dp)
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surface)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "my-coder",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        OutlinedButton(onClick = {}, modifier = Modifier.fillMaxWidth()) {
+        if (showBrandHeader) {
+            Text(
+                text = "my-coder",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        OutlinedButton(onClick = onNewChat, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Chat, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("New chat")
         }
         HorizontalDivider()
         Text(
-            text = "History",
+            text = "Chats",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(
+                items = conversations,
+                key = { it.id }
+            ) { conv ->
+                val selected = conv.id == activeId
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.secondaryContainer
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(conv.id) }
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Chat,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = conv.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
         Text(
-            text = "Conversation history will appear here once Room DB is added.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = "Tablet / desktop layout",
+            text = "Chats are saved on this device",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -266,51 +373,162 @@ private fun Sidebar() {
 }
 
 @Composable
-private fun EmptyState() {
+private fun EmptyState(modifier: Modifier = Modifier, onSuggestion: (String, Boolean) -> Unit) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(24.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = Icons.Default.SmartToy,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(40.dp)
-        )
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(56.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.SmartToy,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "Code, chat, and create images",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
+            text = "What can I help you build?",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = "Ask coding questions, paste code, attach screenshots, or tap the brush to create an image.\nFirst reply may take ~30s if the free server is waking up.",
+            text = "Chat with Nemotron, generate images, and paste code or screenshots.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+        Spacer(Modifier.height(18.dp))
+        Column(
+            modifier = Modifier.widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SuggestionCard(
+                icon = Icons.Default.Code,
+                title = "Build a REST API",
+                subtitle = "FastAPI + Pydantic, CRUD endpoints",
+                onClick = {
+                    onSuggestion(
+                        "Build a REST API in FastAPI with CRUD endpoints and Pydantic models. Explain the code.",
+                        false
+                    )
+                }
+            )
+            SuggestionCard(
+                icon = Icons.Default.Code,
+                title = "Kotlin help",
+                subtitle = "Write a coroutine-based API client with error handling",
+                onClick = {
+                    onSuggestion(
+                        "Show me a clean Kotlin coroutine-based API client with error handling.",
+                        false
+                    )
+                }
+            )
+            SuggestionCard(
+                icon = Icons.Default.Brush,
+                title = "Create an image",
+                subtitle = "A futuristic robot coding on a laptop, digital art",
+                onClick = {
+                    onSuggestion("A futuristic robot coding on a laptop, digital art", true)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuggestionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun MessageBubble(msg: ChatMessage) {
     val isUser = msg.role == "user"
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
     ) {
+        if (!isUser) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.SmartToy,
+                        contentDescription = "my-coder",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+
         Column(
             modifier = Modifier
-                .widthIn(max = if (isUser) 300.dp else 560.dp)
+                .widthIn(max = if (isUser) 300.dp else 620.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(
                     if (isUser) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant
+                    else Color.Transparent
                 )
-                .padding(12.dp)
+                .padding(if (isUser) 12.dp else 4.dp)
         ) {
             if (msg.imageUrl != null) {
                 AsyncImage(
@@ -352,6 +570,19 @@ private fun MessageBubble(msg: ChatMessage) {
                     )
                 } else {
                     AssistantContent(text = msg.content)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                clipboard.setText(AnnotatedString(msg.content))
+                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
@@ -426,7 +657,7 @@ private fun CodeBlock(language: String, code: String) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -491,6 +722,8 @@ private fun InputBar(
     selectedImage: Uri?,
     imageMode: Boolean,
     onToggleImageMode: () -> Unit,
+    isSending: Boolean,
+    onStop: () -> Unit,
     onPickImage: () -> Unit,
     onRemoveImage: () -> Unit,
     onSend: () -> Unit,
@@ -531,7 +764,7 @@ private fun InputBar(
             }
 
             Row(verticalAlignment = Alignment.Bottom) {
-                IconButton(onClick = onToggleImageMode) {
+                IconButton(onClick = onToggleImageMode, enabled = !isSending) {
                     Icon(
                         imageVector = Icons.Default.Brush,
                         contentDescription = if (imageMode) "Image mode on" else "Create an image",
@@ -540,7 +773,7 @@ private fun InputBar(
                     )
                 }
 
-                IconButton(onClick = onPickImage) {
+                IconButton(onClick = onPickImage, enabled = !isSending) {
                     Icon(Icons.Default.Image, contentDescription = "Attach image")
                 }
 
@@ -555,17 +788,27 @@ private fun InputBar(
                         )
                     },
                     maxLines = 5,
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    enabled = !isSending
                 )
 
                 Spacer(Modifier.width(6.dp))
 
-                FilledIconButton(onClick = onSend, enabled = enabled) {
-                    Icon(
-                        imageVector = if (imageMode && selectedImage == null) Icons.Default.AutoAwesome
-                        else Icons.Default.Send,
-                        contentDescription = if (imageMode) "Generate image" else "Send"
-                    )
+                if (isSending) {
+                    FilledIconButton(onClick = onStop) {
+                        Icon(
+                            imageVector = Icons.Default.Stop,
+                            contentDescription = "Stop generating"
+                        )
+                    }
+                } else {
+                    FilledIconButton(onClick = onSend, enabled = enabled) {
+                        Icon(
+                            imageVector = if (imageMode && selectedImage == null) Icons.Default.AutoAwesome
+                            else Icons.Default.Send,
+                            contentDescription = if (imageMode) "Generate image" else "Send"
+                        )
+                    }
                 }
             }
         }

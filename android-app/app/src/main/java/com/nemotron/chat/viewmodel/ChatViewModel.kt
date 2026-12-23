@@ -6,12 +6,16 @@ import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonParser
 import com.nemotron.chat.Keys
 import com.nemotron.chat.data.ChatRepository
+import com.nemotron.chat.data.ConversationStore
 import com.nemotron.chat.model.ApiMessage
 import com.nemotron.chat.model.ApiRequest
 import com.nemotron.chat.model.ChatMessage
 import com.nemotron.chat.model.ContentPart
+import com.nemotron.chat.model.Conversation
 import com.nemotron.chat.model.ImageUrl
 import com.nemotron.chat.util.ImageUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -20,6 +24,13 @@ import java.io.IOException
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = ChatRepository()
+    private val store = ConversationStore(app)
+
+    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
+    val conversations = _conversations.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow("")
+    val activeConversationId = _activeConversationId.asStateFlow()
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages = _messages.asStateFlow()
@@ -33,7 +44,60 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
-    fun sendMessage(text: String, imageUri: String?, conversationId: String) {
+    private var streamJob: Job? = null
+
+    init {
+        val saved = store.load().sortedByDescending { it.updatedAt }
+        if (saved.isEmpty()) {
+            val fresh = Conversation()
+            _conversations.value = listOf(fresh)
+            _activeConversationId.value = fresh.id
+        } else {
+            _conversations.value = saved
+            _activeConversationId.value = saved.first().id
+            _messages.value = saved.first().messages
+        }
+    }
+
+    /** Saves the active chat into the conversation list (most recent first) and to disk. */
+    private fun persist() {
+        val id = _activeConversationId.value
+        val msgs = _messages.value
+        val title = msgs.firstOrNull { it.role == "user" }?.content
+            ?.trim()
+            ?.replace('\n', ' ')
+            ?.take(42)
+            ?.ifBlank { null }
+            ?: "New chat"
+        _conversations.update { list ->
+            val existing = list.firstOrNull { it.id == id }
+            val updated = (existing ?: Conversation(id = id)).copy(
+                title = title,
+                messages = msgs,
+                updatedAt = System.currentTimeMillis()
+            )
+            listOf(updated) + list.filter { it.id != id }
+        }
+        store.save(_conversations.value)
+    }
+
+    fun newConversation() {
+        if (_isSending.value) return
+        val fresh = Conversation()
+        _conversations.update { listOf(fresh) + it }
+        _activeConversationId.value = fresh.id
+        _messages.value = emptyList()
+        store.save(_conversations.value)
+    }
+
+    fun selectConversation(id: String) {
+        if (_isSending.value || id == _activeConversationId.value) return
+        val conv = _conversations.value.firstOrNull { it.id == id } ?: return
+        _activeConversationId.value = conv.id
+        _messages.value = conv.messages
+    }
+
+    fun sendMessage(text: String, imageUri: String?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && imageUri == null) return
         if (_isSending.value) return
@@ -42,7 +106,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (imageUri == null) {
             val cmd = Regex("^/(?:image|img)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
             if (cmd != null) {
-                generateImage(cmd.groupValues[1], conversationId)
+                generateImage(cmd.groupValues[1])
                 return
             }
         }
@@ -56,8 +120,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             imageUrl = imageUri
         )
         _messages.update { it + userMsg }
+        persist()
 
-        viewModelScope.launch {
+        streamJob = viewModelScope.launch {
             try {
                 val app = getApplication<Application>()
                 val apiMessages = _messages.value.map { msg ->
@@ -115,16 +180,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "Something went wrong"
             } finally {
+                streamJob = null
                 _isSending.value = false
+                persist()
             }
         }
     }
 
+    /** Stops the current response stream (like the stop button in ChatGPT). */
+    fun stopGeneration() {
+        streamJob?.cancel()
+        streamJob = null
+        _isSending.value = false
+        _isGeneratingImage.value = false
+        persist()
+    }
+
     /** Generates an image from a text prompt using the backend and appends it to the chat. */
-    fun generateImage(prompt: String, conversationId: String) {
+    fun generateImage(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || _isSending.value) return
 
@@ -138,8 +216,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 content = clean
             )
         }
+        persist()
 
-        viewModelScope.launch {
+        streamJob = viewModelScope.launch {
             try {
                 val app = getApplication<Application>()
                 val generated = repository.generateImage(
@@ -155,11 +234,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         imageUrl = imagePath
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "Image generation failed"
             } finally {
+                streamJob = null
                 _isGeneratingImage.value = false
                 _isSending.value = false
+                persist()
             }
         }
     }
