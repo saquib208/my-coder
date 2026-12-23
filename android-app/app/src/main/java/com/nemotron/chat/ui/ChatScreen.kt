@@ -2,6 +2,7 @@ package com.nemotron.chat.ui
 
 import android.net.Uri
 import android.widget.Toast
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -71,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -79,6 +81,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.nemotron.chat.R
 import com.nemotron.chat.model.ChatMessage
 import com.nemotron.chat.model.Conversation
 import com.nemotron.chat.viewmodel.ChatViewModel
@@ -149,7 +152,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
                         onSelect = { id ->
                             viewModel.selectConversation(id)
                             scope.launch { drawerState.close() }
-                        }
+                        },
+                        onDelete = { id -> viewModel.deleteConversation(id) }
                     )
                 }
             }
@@ -161,7 +165,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
                         activeId = activeConversationId,
                         showBrandHeader = false,
                         onNewChat = { viewModel.newConversation() },
-                        onSelect = { id -> viewModel.selectConversation(id) }
+                        onSelect = { id -> viewModel.selectConversation(id) },
+                        onDelete = { id -> viewModel.deleteConversation(id) }
                     )
                     Box(
                         modifier = Modifier
@@ -178,7 +183,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 ) {
                     TopHeader(
                         showMenu = !wide,
-                        onMenuClick = { scope.launch { drawerState.open() } }
+                        onMenuClick = { scope.launch { drawerState.open() } },
+                        onClearChat = { viewModel.clearChat() }
                     )
 
                     LazyColumn(
@@ -215,7 +221,14 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             items = messages.asReversed(),
                             key = { it.id }
                         ) { message ->
-                            MessageBubble(message)
+                            val isLastAssistant = message.role == "assistant" && message.id == messages.lastOrNull { it.role == "assistant" }?.id
+                            MessageBubble(
+                                msg = message,
+                                onDelete = { viewModel.deleteMessage(message.id) },
+                                onRegenerate = { viewModel.regenerateLastResponse() },
+                                onClearChat = { viewModel.clearChat() },
+                                isLastAssistant = isLastAssistant
+                            )
                         }
                     }
 
@@ -251,7 +264,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
 }
 
 @Composable
-private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit) {
+private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit, onClearChat: () -> Unit = {}) {
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
         Row(
             modifier = Modifier
@@ -269,15 +282,15 @@ private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit) {
             } else {
                 Spacer(Modifier.width(8.dp))
             }
-            Icon(
-                imageVector = Icons.Default.SmartToy,
+            androidx.compose.foundation.Image(
+                painter = painterResource(id = R.drawable.app_icon_side),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
+                modifier = Modifier.size(28.dp).clip(CircleShape)
             )
             Spacer(Modifier.width(10.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "my-coder",
+                    text = "AI Assistant",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -287,6 +300,15 @@ private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                text = "Clear",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onClearChat() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            )
         }
     }
 }
@@ -297,7 +319,8 @@ private fun Sidebar(
     activeId: String,
     showBrandHeader: Boolean,
     onNewChat: () -> Unit,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -309,7 +332,7 @@ private fun Sidebar(
     ) {
         if (showBrandHeader) {
             Text(
-                text = "my-coder",
+                text = "AI Assistant",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -360,7 +383,17 @@ private fun Sidebar(
                         color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
                         else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "✕",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onDelete(conv.id) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -388,11 +421,10 @@ private fun EmptyState(modifier: Modifier = Modifier, onSuggestion: (String, Boo
             modifier = Modifier.size(56.dp)
         ) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.SmartToy,
+                androidx.compose.foundation.Image(
+                    painter = painterResource(id = R.drawable.app_icon_side),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
                 )
             }
         }
@@ -494,10 +526,25 @@ private fun SuggestionCard(
 }
 
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
+@Composable
+private fun MessageBubble(
+    msg: ChatMessage,
+    onDelete: () -> Unit = {},
+    onRegenerate: () -> Unit = {},
+    onClearChat: () -> Unit = {},
+    isLastAssistant: Boolean = false
+) {
     val isUser = msg.role == "user"
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    fun shareText(text: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share message"))
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -512,7 +559,7 @@ private fun MessageBubble(msg: ChatMessage) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.SmartToy,
-                        contentDescription = "my-coder",
+                        contentDescription = "AI Assistant",
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(16.dp)
                     )
@@ -544,12 +591,8 @@ private fun MessageBubble(msg: ChatMessage) {
                         )
                         .clip(RoundedCornerShape(12.dp))
                 )
-                if (msg.content.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                }
+                if (msg.content.isNotBlank()) Spacer(Modifier.height(8.dp))
             }
-
-
 
             if (msg.content.isNotBlank()) {
                 if (isUser) {
@@ -560,31 +603,69 @@ private fun MessageBubble(msg: ChatMessage) {
                     )
                 } else {
                     AssistantContent(text = msg.content)
-                    Spacer(Modifier.height(4.dp))
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Copy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(msg.content))
+                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Share",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { shareText(msg.content) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+                if (isLastAssistant) {
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Copy",
+                        text = "Redo",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                clipboard.setText(AnnotatedString(msg.content))
-                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-                            }
+                            .clickable { onRegenerate() }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Delete",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onDelete() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
             }
         }
     }
 }
 
-private sealed interface ContentSegment {
-    data class Text(val text: String) : ContentSegment
-    data class Code(val language: String, val code: String) : ContentSegment
+private sealed class ContentSegment {
+    data class Text(val text: String) : ContentSegment()
+    data class Code(val language: String, val code: String) : ContentSegment()
 }
 
-/** Splits markdown-ish text into plain text and fenced ``` code blocks. Handles unclosed fences while streaming. */
 private fun splitCodeBlocks(text: String): List<ContentSegment> {
     val segments = mutableListOf<ContentSegment>()
     var index = 0
@@ -595,10 +676,8 @@ private fun splitCodeBlocks(text: String): List<ContentSegment> {
             if (rest.isNotBlank()) segments += ContentSegment.Text(rest.trim())
             break
         }
-        if (fenceStart > index) {
-            val before = text.substring(index, fenceStart)
-            if (before.isNotBlank()) segments += ContentSegment.Text(before.trim())
-        }
+        val before = text.substring(index, fenceStart)
+        if (before.isNotBlank()) segments += ContentSegment.Text(before.trim())
         val firstNl = text.indexOf('\n', fenceStart + 3)
         if (firstNl < 0) {
             val rest = text.substring(fenceStart)
@@ -618,7 +697,6 @@ private fun splitCodeBlocks(text: String): List<ContentSegment> {
     return segments
 }
 
-
 private fun cleanMarkdown(input: String): String {
     return input.lines().joinToString("\n") { line ->
         var l = line
@@ -632,6 +710,7 @@ private fun cleanMarkdown(input: String): String {
         l
     }.trim()
 }
+
 @Composable
 private fun AssistantContent(text: String) {
     val segments = remember(text) { splitCodeBlocks(text) }
@@ -712,7 +791,7 @@ private fun TypingIndicator(isGeneratingImage: Boolean) {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = if (isGeneratingImage) "Creating your image… (~5–20s)" else "my-coder is thinking…",
+            text = if (isGeneratingImage) "Creating your image… (~5–20s)" else "AI Assistant is thinking…",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

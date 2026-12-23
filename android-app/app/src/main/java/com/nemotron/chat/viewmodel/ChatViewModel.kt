@@ -252,6 +252,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _error.value = null
     }
 
+
+    fun deleteMessage(messageId: String) {
+        _messages.update { list -> list.filterNot { it.id == messageId } }
+        persist()
+    }
+
+    fun clearChat() {
+        if (_isSending.value) return
+        _messages.value = emptyList()
+        persist()
+    }
+
+    fun deleteConversation(id: String) {
+        val remaining = _conversations.value.filterNot { it.id == id }
+        _conversations.value = remaining
+        if (_activeConversationId.value == id) {
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                _activeConversationId.value = next.id
+                _messages.value = next.messages
+            } else {
+                newConversation()
+            }
+        }
+        persist()
+    }
+
+    fun regenerateLastResponse() {
+        if (_isSending.value) return
+        val msgs = _messages.value.toMutableList()
+        // drop trailing assistant messages
+        while (msgs.isNotEmpty() && msgs.last().role == "assistant") {
+            msgs.removeAt(msgs.lastIndex)
+        }
+        val lastUserIdx = msgs.indexOfLast { it.role == "user" }
+        if (lastUserIdx == -1) return
+        val lastUser = msgs.removeAt(lastUserIdx)
+        _messages.value = msgs
+        persist()
+        sendMessage(lastUser.content, lastUser.imageUrl)
+    }
+
     private data class SseDelta(val content: String = "", val reasoning: String = "")
 
     /** Parses one SSE line from an OpenAI-compatible stream into text + reasoning deltas. */
