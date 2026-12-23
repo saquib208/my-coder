@@ -618,6 +618,20 @@ private fun splitCodeBlocks(text: String): List<ContentSegment> {
     return segments
 }
 
+
+private fun cleanMarkdown(input: String): String {
+    return input.lines().joinToString("\n") { line ->
+        var l = line
+            .replace(Regex("^#{1,6}\\s+"), "")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(Regex("^>\\s?"), "")
+        if (l.matches(Regex("^[-*]\\s+.*"))) l = "• " + l.replace(Regex("^[-*]\\s+"), "")
+        if (l.matches(Regex("^\\d+\\.\\s+.*"))) l = l.replace(Regex("^\\d+\\.\\s+"), "")
+        l
+    }.trim()
+}
 @Composable
 private fun AssistantContent(text: String) {
     val segments = remember(text) { splitCodeBlocks(text) }
