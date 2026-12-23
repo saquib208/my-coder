@@ -63,7 +63,7 @@ class ChatRepository {
                     } catch (e: Exception) {
                         null
                     }
-                    throw IOException(detail ?: "Image server error ${res.code}: ${text.take(200)}")
+                    throw IOException(detail ?: "Image generation failed. Please try again.")
                 }
                 val obj = try {
                     JsonParser.parseString(text).asJsonObject
@@ -101,12 +101,7 @@ class ChatRepository {
             override fun onResponse(call: Call, response: Response) {
                 response.use { res ->
                     if (!res.isSuccessful) {
-                        val detail = try {
-                            res.body?.string()?.take(300)
-                        } catch (e: Exception) {
-                            null
-                        }
-                        close(IOException("Server error ${res.code}: ${detail ?: res.message}"))
+                        close(IOException("Service temporarily unavailable (${res.code}). Please try again."))
                         return
                     }
 

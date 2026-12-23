@@ -281,7 +281,7 @@ private fun TopHeader(showMenu: Boolean, onMenuClick: () -> Unit) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Nemotron 3.5 VL · chat, code & images",
+                    text = "Your AI coding assistant",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -404,7 +404,7 @@ private fun EmptyState(modifier: Modifier = Modifier, onSuggestion: (String, Boo
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Chat with Nemotron, generate images, and paste code or screenshots.",
+            text = "Chat, generate images, and paste code or screenshots.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -548,18 +548,7 @@ private fun MessageBubble(msg: ChatMessage) {
                 }
             }
 
-            if (msg.reasoning.isNotBlank()) {
-                Text(
-                    text = msg.reasoning.trim(),
-                    color = if (isUser) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontStyle = FontStyle.Italic
-                )
-                if (msg.content.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                }
-            }
+
 
             if (msg.content.isNotBlank()) {
                 if (isUser) {

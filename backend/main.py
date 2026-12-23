@@ -72,7 +72,7 @@ class Message(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: List[Message]
-    model: str = "nvidia/nemotron-3-5-super-120b-vl"
+    model: str = "default"
     temperature: float = 0.7
     top_p: float = 0.9
     max_tokens: int = 4096
@@ -81,12 +81,53 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"service": "my-coder-backend", "status": "ok"}
+    return {"status": "ok"}
 
 
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+def _scrub_text(text: str) -> str:
+    """Remove provider/model identifiers from any text that may reach clients."""
+    if not text:
+        return text
+    # Remove known model/env identifiers (case-insensitive) and the NVIDIA name.
+    patterns = [
+        r"nvidia[^\s\"']*",
+        r"nemotron[^\s\"']*",
+        r"integrate\.api\.nvidia\.com[^\s\"']*",
+        r"private/[^\s\"']*",
+    ]
+    out = text
+    for pat in patterns:
+        out = re.sub(pat, "[redacted]", out, flags=re.IGNORECASE)
+    return out
+
+
+def _sanitize_sse_payload(payload: str) -> str:
+    """Strip model/identity fields from a JSON SSE payload; return sanitized JSON."""
+    try:
+        obj = json.loads(payload)
+    except Exception:
+        # Not JSON (or partial) — scrub as plain text to be safe.
+        return _scrub_text(payload)
+
+    if isinstance(obj, dict):
+        # Never expose upstream model id.
+        obj.pop("model", None)
+        obj.pop("provider", None)
+        # Scrub error bodies if present.
+        if "error" in obj:
+            err = obj["error"]
+            if isinstance(err, dict):
+                for k in ("message", "type", "code"):
+                    if isinstance(err.get(k), str):
+                        err[k] = _scrub_text(err[k])
+            elif isinstance(err, str):
+                obj["error"] = _scrub_text(err)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 @app.post("/v1/chat/completions")
@@ -98,8 +139,10 @@ async def chat_completions(req: ChatRequest):
     }
 
     payload = req.model_dump(exclude_none=True)
+    # Always enforce server-side model; never trust/echo client model.
     if NEMOTRON_MODEL:
         payload["model"] = NEMOTRON_MODEL
+    payload.pop("provider", None)
 
     timeout = httpx.Timeout(connect=30.0, read=None, write=60.0, pool=None)
 
@@ -109,20 +152,45 @@ async def chat_completions(req: ChatRequest):
                 "POST", NEMOTRON_URL, headers=headers, json=payload
             ) as response:
                 if response.status_code != 200:
-                    body = (await response.aread()).decode("utf-8", "replace")
-                    msg = f"Upstream error {response.status_code}: {body[:400]}"
-                    # Send an SSE chunk with the error text so the app shows it.
-                    escaped = msg.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+                    # Do not leak upstream/provider details to clients.
                     yield (
-                        'data: {"choices":[{"delta":{"content":"\\n\\n⚠️ '
-                        + escaped
-                        + '"}}]}\n\n'
+                        'data: {"choices":[{"delta":{"content":"\\n\\n⚠️ The service is temporarily unavailable. Please try again in a moment."}}]}\n\n'
                     )
+                    yield "data: [DONE]\n\n"
                     return
 
+                buffer = ""
                 async for chunk in response.aiter_text():
-                    if chunk:
-                        yield chunk
+                    if not chunk:
+                        continue
+                    buffer += chunk
+                    # SSE events are separated by blank lines; process complete lines.
+                    while "\n" in buffer:
+                        line, buffer = buffer.split("\n", 1)
+                        line = line.rstrip("\r")
+                        if not line:
+                            yield "\n"
+                            continue
+                        if line.startswith("data:"):
+                            data = line[len("data:"):].strip()
+                            if not data or data == "[DONE]":
+                                yield line + "\n"
+                            else:
+                                yield "data: " + _sanitize_sse_payload(data) + "\n"
+                        else:
+                            # Pass through other SSE fields (event:, id:, retry:) unchanged.
+                            yield line + "\n"
+                # Flush any remaining buffered data.
+                if buffer:
+                    line = buffer.rstrip("\r")
+                    if line.startswith("data:"):
+                        data = line[len("data:"):].strip()
+                        if data and data != "[DONE]":
+                            yield "data: " + _sanitize_sse_payload(data) + "\n"
+                        else:
+                            yield line + "\n"
+                    elif line:
+                        yield line + "\n"
 
     return StreamingResponse(
         event_generator(),
@@ -203,7 +271,7 @@ async def _generate_with_nvidia(
 
     mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
     return ImageResponse(
-        image=raw_b64, mime=mime, provider="nvidia", width=width, height=height
+        image=raw_b64, mime=mime, provider="primary", width=width, height=height
     )
 
 
@@ -229,13 +297,14 @@ async def _generate_with_pollinations(
         headers["Authorization"] = f"Bearer {POLLINATIONS_API_KEY}"
     else:
         # Keyless classic endpoint: max 768px, "sana" model is fast and reliable.
+        # Rate-limited to ~1 image / 45s per IP without a key.
         w = max(256, min(int(width), 768))
         h = max(256, min(int(height), 768))
         url = f"{POLLINATIONS_CLASSIC_URL}/{quote(prompt, safe='')}"
         params = {"width": w, "height": h, "seed": seed, "model": "sana"}
 
-    last_error = "unknown error"
-    for attempt in range(2):
+    # Try up to 3 times with increasing waits for rate limits.
+    for attempt in range(3):
         try:
             r = await client.get(url, params=params, headers=headers)
         except httpx.HTTPError as e:
@@ -250,23 +319,52 @@ async def _generate_with_pollinations(
             return ImageResponse(
                 image=base64.b64encode(raw).decode("ascii"),
                 mime=mime,
-                provider="pollinations",
+                provider="fallback",
                 width=w,
                 height=h,
             )
 
         body = r.text[:400].replace("\n", " ")
-        last_error = f"Pollinations HTTP {r.status_code}: {body}"
-        if attempt == 0:
-            wait = _retry_after_seconds(body)
-            if wait is None and "at its limit" in body.lower():
-                wait = 10
-            if wait is not None and wait <= 20:
-                await asyncio.sleep(max(wait, 1) + 1)
+        # Retry on 402 (rate limit) or 503 (service unavailable).
+        is_rate_limit = r.status_code in (402, 503)
+        if is_rate_limit:
+            # Incremental wait: 15s, 30s, 60s
+            wait = 15 * (2 ** attempt)  # 15, 30, 60
+            if wait <= 60:
+                await asyncio.sleep(wait + random.randint(0, 5))
                 continue
+        # For other errors or after max attempts, break.
         break
 
-    raise ImageGenerationError(last_error)
+    # If we exhaust attempts, try the gen endpoint (may have different limits).
+    if not use_key:
+        try:
+            gen_url = f"{POLLINATIONS_GEN_URL}/{quote(prompt, safe='')}"
+            gen_headers = {"Accept": "image/*"}
+            if POLLINATIONS_API_KEY:
+                gen_headers["Authorization"] = f"Bearer {POLLINATIONS_API_KEY}"
+            gen_params = {"width": max(256, min(int(width), 1024)),
+                          "height": max(256, min(int(height), 1024)),
+                          "seed": seed,
+                          "model": POLLINATIONS_MODEL or ""}
+            # Strip empty model
+            gen_params = {k: v for k, v in gen_params.items() if v}
+            gen_r = await client.get(gen_url, params=gen_params, headers=gen_headers)
+            if gen_r.status_code == 200 and gen_r.headers.get("content-type", "").startswith("image/"):
+                raw = gen_r.content
+                if len(raw) >= 1_000:
+                    mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+                    return ImageResponse(
+                        image=base64.b64encode(raw).decode("ascii"),
+                        mime=mime,
+                        provider="fallback",
+                        width=max(256, min(int(width), 1024)),
+                        height=max(256, min(int(height), 1024)),
+                    )
+        except Exception:
+            pass
+
+    raise ImageGenerationError("Pollinations image generation unavailable. Please try again in a minute.")
 
 
 @app.post("/v1/images/generations")
@@ -294,9 +392,10 @@ async def images_generations(req: ImageRequest):
             except Exception as e:  # keep the chain alive on unexpected errors
                 errors.append(f"{provider}: {type(e).__name__}: {e}")
 
+    # Log-safe detail is omitted from client response to avoid leaking providers.
     raise HTTPException(
         status_code=502,
-        detail="Image generation failed. " + " | ".join(errors)[:600],
+        detail="Image generation is temporarily unavailable. Please try again.",
     )
 
 
